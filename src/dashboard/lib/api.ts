@@ -29,6 +29,7 @@ export interface Site {
   timezone: string;
   currency: string;
   api_key: string;
+  strict_origin?: number | null;
   dodo_webhook_secret: string | null;
   dodo_product_ids?: string | null;
   stripe_webhook_secret?: string | null;

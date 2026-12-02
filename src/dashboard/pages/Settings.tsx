@@ -80,6 +80,7 @@ export function Settings({ siteId }: { siteId: string }) {
         domain: s.domain,
         timezone: s.timezone,
         currency: s.currency,
+        strict_origin: s.strict_origin ?? 0,
         dodo_webhook_secret: s.dodo_webhook_secret ?? '',
         dodo_product_ids: s.dodo_product_ids ?? '',
         stripe_webhook_secret: s.stripe_webhook_secret ?? '',
@@ -204,7 +205,19 @@ window.minilytics('identify', { email: user.email, name: user.name });`}</Code>
             <CurrencySelect value={form.currency ?? 'USD'} onChange={(currency) => set({ currency })} />
           </div>
         </div>
-        <button className="btn-dark mt-4" onClick={() => save({ name: form.name, domain: form.domain, timezone: form.timezone, currency: form.currency })}>
+        <label className="mt-4 flex cursor-pointer items-start gap-2 text-sm">
+          <input
+            type="checkbox"
+            className="mt-0.5"
+            checked={!!form.strict_origin}
+            onChange={(e) => set({ strict_origin: e.target.checked ? 1 : 0 })}
+          />
+          <span>
+            <span className="font-medium">Strict origin check</span>
+            <span className="text-stone-500"> Only accept events whose Origin or Referer belongs to this domain. Off by default: it blocks forged stats, but also drops legitimate visits from browsers that send neither header (rare).</span>
+          </span>
+        </label>
+        <button className="btn-dark mt-4" onClick={() => save({ name: form.name, domain: form.domain, timezone: form.timezone, currency: form.currency, strict_origin: form.strict_origin ?? 0 })}>
           Save changes
         </button>
       </Section>
