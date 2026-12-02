@@ -81,6 +81,19 @@ async function login(env: any) {
   return res.headers.get('set-cookie')?.split(';')[0] ?? '';
 }
 
+// Same as call(), but over plain HTTP, like local development (npm run dev:api).
+async function callHttp(env: any, method: string, url: string, body?: unknown, headers: Record<string, string> = {}) {
+  return app.fetch(
+    new Request(`http://localhost:8787${url}`, {
+      method,
+      headers: { 'content-type': 'application/json', 'cf-connecting-ip': '1.2.3.4', 'user-agent': UA, ...headers },
+      body: body ? JSON.stringify(body) : undefined,
+    }),
+    env,
+    CTX,
+  );
+}
+
 function addSite(raw: DatabaseSync, id: string, strictOrigin: number) {
   raw
     .prepare('INSERT INTO sites (id, name, domain, timezone, currency, api_key, created_at, strict_origin) VALUES (?, ?, ?, ?, ?, ?, ?, ?)')
@@ -110,6 +123,33 @@ describe('audit fixes', () => {
     expect(setCookie).toContain('SameSite=Lax');
     expect(setCookie).toContain('Path=/');
     expect(setCookie).not.toContain('Domain=');
+  });
+
+  it('login over plain HTTP sets a non-Secure ml_auth cookie that still signs in', async () => {
+    const { env } = makeEnv();
+    const res = await callHttp(env, 'POST', '/api/auth/login', { password: 'initial-password-123' });
+    expect(res.status).toBe(200);
+    const setCookie = res.headers.get('set-cookie') ?? '';
+    expect(setCookie.startsWith('ml_auth=')).toBe(true);
+    expect(setCookie).not.toContain('__Host-');
+    expect(setCookie).not.toContain('Secure');
+    expect(setCookie).toContain('Max-Age=604800');
+    const cookie = setCookie.split(';')[0];
+    const me = await callHttp(env, 'GET', '/api/auth/me', undefined, { cookie });
+    expect((await me.json() as any).loggedIn).toBe(true);
+  });
+
+  it('logout clears both session cookie names', async () => {
+    const { env } = makeEnv();
+    const cookie = await login(env);
+    const res = await call(env, 'POST', '/api/auth/logout', undefined, { cookie });
+    expect(res.status).toBe(200);
+    const setCookies: string[] = typeof (res.headers as any).getSetCookie === 'function'
+      ? (res.headers as any).getSetCookie()
+      : [res.headers.get('set-cookie') ?? ''];
+    expect(setCookies.some((c) => c.startsWith('__Host-ml_auth='))).toBe(true);
+    expect(setCookies.some((c) => c.startsWith('ml_auth='))).toBe(true);
+    expect(setCookies.every((c) => c.includes('Max-Age=0'))).toBe(true);
   });
 
   it('change-password requires confirmPassword and matching values', async () => {

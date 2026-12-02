@@ -50,11 +50,23 @@ const SELF_HOSTED_OWNER: User = {
  * __Host- prefix: the cookie is host-only (no Domain), Path=/, Secure, so a subdomain
  * can neither read nor overwrite it. Renaming it invalidates every existing session
  * once — everyone signs in again after the deploy that ships this.
+ *
+ * __Host- cookies must be Secure, and Hono refuses to set one without Secure — so on
+ * plain-HTTP origins (local development, http://localhost:8787) the session falls back
+ * to the plain `ml_auth` name without Secure. currentUser accepts either name, with
+ * the __Host- one winning, and clearSession deletes both.
  */
 export const AUTH_COOKIE = '__Host-ml_auth';
+export const AUTH_COOKIE_HTTP = 'ml_auth';
 const AUTH_DAYS = 7;
 /** Sliding renewal: re-issue the session once it is within 48h of expiring. */
 const RENEW_WITHIN_MS = 48 * 3600_000;
+
+/** Cookie name and Secure flag for this request: __Host- + Secure on HTTPS, plain on HTTP. */
+function sessionCookie(c: Context<AppEnv>): { name: string; secure: boolean } {
+  const https = new URL(c.req.url).protocol === 'https:';
+  return https ? { name: AUTH_COOKIE, secure: true } : { name: AUTH_COOKIE_HTTP, secure: false };
+}
 
 /** Login / password-change brute-force limits, shared by both endpoints. */
 export const MAX_FAILURES = 10;
@@ -116,12 +128,12 @@ export function siteOwnerActive(env: Env, site: Site & { owner_email?: string | 
 
 export async function setSession(c: Context<AppEnv>, subject: string, pwdVersion = 0) {
   const expires = Date.now() + AUTH_DAYS * 86_400_000;
+  const cookie = sessionCookie(c);
   // The password version is baked into the cookie, so changing the dashboard password
   // (which bumps the version) invalidates every session issued before the change.
-  setCookie(c, AUTH_COOKIE, await signToken(c.env.SESSION_SECRET, `${subject}.${pwdVersion}.${expires}`), {
+  setCookie(c, cookie.name, await signToken(c.env.SESSION_SECRET, `${subject}.${pwdVersion}.${expires}`), {
     httpOnly: true,
-    // __Host- cookies must always be Secure, even on plain-HTTP origins (Hono enforces this).
-    secure: true,
+    secure: cookie.secure,
     sameSite: 'Lax',
     path: '/',
     maxAge: AUTH_DAYS * 86_400,
@@ -129,8 +141,9 @@ export async function setSession(c: Context<AppEnv>, subject: string, pwdVersion
 }
 
 export function clearSession(c: Context<AppEnv>) {
-  // Same __Host- rule as setSession: deleting without Secure throws.
+  // Delete both names: a session may have been issued under either one (HTTPS vs HTTP).
   deleteCookie(c, AUTH_COOKIE, { path: '/', secure: true });
+  deleteCookie(c, AUTH_COOKIE_HTTP, { path: '/', secure: false });
 }
 
 /** Minimum length for a new dashboard password (enforced server-side). */
@@ -187,7 +200,7 @@ export async function setAdminPassword(db: D1Database, password: string, pepper:
 
 export async function currentUser(c: Context<AppEnv>): Promise<User | null> {
   if (!c.env.SESSION_SECRET) return null;
-  const value = await verifyToken(c.env.SESSION_SECRET, getCookie(c, AUTH_COOKIE));
+  const value = await verifyToken(c.env.SESSION_SECRET, getCookie(c, AUTH_COOKIE) ?? getCookie(c, AUTH_COOKIE_HTTP));
   if (!value) return null;
   const parts = value.split('.');
   if (parts.length < 2) return null;

@@ -53,9 +53,11 @@ export function belongsTo(hostname: string, domain: string): boolean {
 
 /**
  * Hostname the event claims to come from: the fetch Origin first, else the
- * Referer. A tracker loaded on the site sends the site as Origin, so a forged
- * request sent from anywhere else fails the strict-origin check; a request with
- * neither header fails it too (that is why the check is opt-in per site).
+ * Referer. This only stops casual forgery: a script running in a browser on
+ * another site cannot make the browser send this site's Origin, so its forged
+ * events fail the strict-origin check. It is not authentication — anyone who can
+ * set headers by hand (curl, a server) can claim any Origin they like. A request
+ * with neither header fails the check too (that is why the check is opt-in per site).
  */
 export function requestOriginHostname(c: Context<AppEnv>): string | null {
   for (const name of ['origin', 'referer']) {
