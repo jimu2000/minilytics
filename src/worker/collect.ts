@@ -51,6 +51,25 @@ export function belongsTo(hostname: string, domain: string): boolean {
   return h === d || h.endsWith('.' + d);
 }
 
+/**
+ * Hostname the event claims to come from: the fetch Origin first, else the
+ * Referer. A tracker loaded on the site sends the site as Origin, so a forged
+ * request sent from anywhere else fails the strict-origin check; a request with
+ * neither header fails it too (that is why the check is opt-in per site).
+ */
+export function requestOriginHostname(c: Context<AppEnv>): string | null {
+  for (const name of ['origin', 'referer']) {
+    const v = c.req.header(name);
+    if (!v) continue;
+    try {
+      return new URL(v).hostname;
+    } catch {
+      return null;
+    }
+  }
+  return null;
+}
+
 export async function handleEvent(c: Context<AppEnv>) {
   const raw = await c.req.text();
   if (raw.length > 8192) return c.body(null, 413);
@@ -80,6 +99,13 @@ export async function handleEvent(c: Context<AppEnv>) {
   }
   // Only accept data for the site's own domain, so nobody can pollute your stats from elsewhere.
   if (!belongsTo(url.hostname, site.domain)) return c.body(null, 403);
+  // Opt-in (per site, off by default): the request must also come from the site's
+  // domain. Note getSite() caches the site for up to 60s, so toggling the setting
+  // takes up to a minute to take effect on ingestion.
+  if (site.strict_origin) {
+    const originHost = requestOriginHostname(c);
+    if (!originHost || !belongsTo(originHost, site.domain)) return c.body(null, 403);
+  }
   // Owners checking their own site would otherwise show up as visitors and "online".
   if (await isOwnerVisit(c, site)) return c.body(null, 202);
 

@@ -34,9 +34,16 @@ app.use('*', async (c, next) => {
     // Stats, settings and secrets must never sit in a shared or browser cache.
     if (c.req.path !== '/api/event' && !c.res.headers.has('Cache-Control')) c.header('Cache-Control', 'no-store');
   } else {
-    // The dashboard can't be framed by another site (clickjacking).
+    // The dashboard can't be framed by another site (clickjacking). Scripts are
+    // same-origin only, plus the one inline loader in index.html (minilytics.app
+    // self-tracking; it only runs on minilytics.app). Verified harmless in
+    // report-only first: the built bundles contain no eval/new Function, no
+    // document.write and no dynamic external script injection.
     c.header('X-Frame-Options', 'DENY');
-    c.header('Content-Security-Policy', "frame-ancestors 'none'; object-src 'none'; base-uri 'self'");
+    c.header(
+      'Content-Security-Policy',
+      "script-src 'self' 'sha256-PKhgDMh+OOFygFMBwE3udNWVyXxRsRKDxlCmeJe6VdU='; frame-ancestors 'none'; object-src 'none'; base-uri 'self'",
+    );
   }
 });
 
@@ -139,7 +146,7 @@ app.post('/api/auth/change-password', async (c) => {
   const { currentPassword, newPassword, confirmPassword } = body;
   if (!currentPassword || !newPassword) return c.json({ error: 'Current and new passwords are required.' }, 400);
   if (newPassword.length < MIN_PASSWORD_LENGTH) return c.json({ error: `New password must be at least ${MIN_PASSWORD_LENGTH} characters.` }, 400);
-  if (confirmPassword !== undefined && confirmPassword !== newPassword) return c.json({ error: 'New passwords do not match.' }, 400);
+  if (!confirmPassword || confirmPassword !== newPassword) return c.json({ error: 'New passwords do not match.' }, 400);
   // Same brute-force protection as login: record the attempt first, lock the IP out
   // past MAX_FAILURES, and slow wrong guesses down, so a stolen session cannot be
   // used to guess the current password at full speed.
@@ -294,6 +301,7 @@ app.patch('/api/sites/:id', async (c) => {
     next.timezone = b.timezone;
   }
   if (typeof b.currency === 'string' && /^[A-Za-z]{3}$/.test(b.currency)) next.currency = b.currency.toUpperCase();
+  if (typeof b.strict_origin === 'boolean' || typeof b.strict_origin === 'number') next.strict_origin = b.strict_origin ? 1 : 0;
   if (typeof b.dodo_webhook_secret === 'string' && !b.dodo_webhook_secret.includes('•')) {
     next.dodo_webhook_secret = b.dodo_webhook_secret.trim() || null;
   }
@@ -316,7 +324,8 @@ app.patch('/api/sites/:id', async (c) => {
   }
   await c.env.DB.prepare(
     `UPDATE sites SET name = ?, domain = ?, timezone = ?, currency = ?, dodo_webhook_secret = ?,
-     dodo_product_ids = ?, stripe_webhook_secret = ?, polar_webhook_secret = ?, polar_product_ids = ? WHERE id = ?`,
+     dodo_product_ids = ?, stripe_webhook_secret = ?, polar_webhook_secret = ?, polar_product_ids = ?,
+     strict_origin = ? WHERE id = ?`,
   )
     .bind(
       next.name,
@@ -328,6 +337,7 @@ app.patch('/api/sites/:id', async (c) => {
       next.stripe_webhook_secret ?? null,
       next.polar_webhook_secret ?? null,
       next.polar_product_ids ?? null,
+      next.strict_origin ?? 0,
       site.id,
     )
     .run();

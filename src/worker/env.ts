@@ -39,6 +39,8 @@ export interface Site {
   timezone: string;
   currency: string;
   api_key: string;
+  /** 1 = /api/event also requires Origin/Referer to belong to this site's domain (opt-in, M-2). */
+  strict_origin?: number | null;
   dodo_webhook_secret: string | null;
   created_at: number;
   owner_id?: string | null;

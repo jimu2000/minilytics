@@ -46,8 +46,15 @@ const SELF_HOSTED_OWNER: User = {
   plan: null,
 };
 
-export const AUTH_COOKIE = 'ml_auth';
-const AUTH_DAYS = 30;
+/**
+ * __Host- prefix: the cookie is host-only (no Domain), Path=/, Secure, so a subdomain
+ * can neither read nor overwrite it. Renaming it invalidates every existing session
+ * once — everyone signs in again after the deploy that ships this.
+ */
+export const AUTH_COOKIE = '__Host-ml_auth';
+const AUTH_DAYS = 7;
+/** Sliding renewal: re-issue the session once it is within 48h of expiring. */
+const RENEW_WITHIN_MS = 48 * 3600_000;
 
 /** Login / password-change brute-force limits, shared by both endpoints. */
 export const MAX_FAILURES = 10;
@@ -113,7 +120,8 @@ export async function setSession(c: Context<AppEnv>, subject: string, pwdVersion
   // (which bumps the version) invalidates every session issued before the change.
   setCookie(c, AUTH_COOKIE, await signToken(c.env.SESSION_SECRET, `${subject}.${pwdVersion}.${expires}`), {
     httpOnly: true,
-    secure: new URL(c.req.url).protocol === 'https:',
+    // __Host- cookies must always be Secure, even on plain-HTTP origins (Hono enforces this).
+    secure: true,
     sameSite: 'Lax',
     path: '/',
     maxAge: AUTH_DAYS * 86_400,
@@ -121,7 +129,8 @@ export async function setSession(c: Context<AppEnv>, subject: string, pwdVersion
 }
 
 export function clearSession(c: Context<AppEnv>) {
-  deleteCookie(c, AUTH_COOKIE, { path: '/' });
+  // Same __Host- rule as setSession: deleting without Secure throws.
+  deleteCookie(c, AUTH_COOKIE, { path: '/', secure: true });
 }
 
 /** Minimum length for a new dashboard password (enforced server-side). */
@@ -182,13 +191,18 @@ export async function currentUser(c: Context<AppEnv>): Promise<User | null> {
   if (!value) return null;
   const parts = value.split('.');
   if (parts.length < 2) return null;
-  if (Number(parts[parts.length - 1]) <= Date.now()) return null;
+  const expires = Number(parts[parts.length - 1]);
+  if (expires <= Date.now()) return null;
   const subject = parts[0];
+  // Sessions issued before a password change carry the old version (or none).
+  const tokenVersion = parts.length >= 3 ? Number(parts[1]) : 0;
   if (subject === 'admin' && !isHosted(c.env)) {
-    // Sessions issued before a password change carry the old version (or none).
-    const tokenVersion = parts.length >= 3 ? Number(parts[1]) : 0;
     if (tokenVersion !== (await getPasswordVersion(c.env.DB))) return null;
   }
+  // Sliding renewal: a session close to expiring gets a fresh 7 days, so an active
+  // user is not signed out mid-week. The re-issue keeps the same password version,
+  // so a password change still invalidates it.
+  if (expires - Date.now() < RENEW_WITHIN_MS) await setSession(c, subject, tokenVersion);
   return userFromSubject(c.env, subject);
 }
 
